@@ -298,3 +298,1183 @@
       </div>
     </div>
   </div>
+  <script>
+(() => {
+  const NOTES_SHARP = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const DISPLAY_ROOTS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+  const POP_KEYS = ['C', 'G', 'D', 'A', 'E', 'F', 'Bb'];
+  const ALL_KEYS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+
+  const CHORD_TYPES = {
+    'Maj':  { label: 'Major', suffix: '', intervals: [0, 4, 7] },
+    'Min':  { label: 'Minor', suffix: 'm', intervals: [0, 3, 7] },
+    'sus2': { label: 'sus2',  suffix: 'sus2', intervals: [0, 2, 7] },
+    'sus4': { label: 'sus4',  suffix: 'sus4', intervals: [0, 5, 7] },
+    'maj7': { label: 'maj7',  suffix: 'maj7', intervals: [0, 4, 7, 11] },
+    'm7':   { label: 'm7',    suffix: 'm7', intervals: [0, 3, 7, 10] },
+    '7':    { label: '7',     suffix: '7', intervals: [0, 4, 7, 10] }
+  };
+
+  const INVERSION_NAMES = ['Root Position', '1st Inversion', '2nd Inversion', '3rd Inversion'];
+
+  const PROGRESSIONS = [
+    { nash: ['1', '5', '6m', '4'], roman: ['I', 'V', 'vi', 'IV'], degrees: [0, 4, 5, 3] },
+    { nash: ['6m', '4', '1', '5'], roman: ['vi', 'IV', 'I', 'V'], degrees: [5, 3, 0, 4] },
+    { nash: ['1', '4', '6m', '5'], roman: ['I', 'IV', 'vi', 'V'], degrees: [0, 3, 5, 4] },
+    { nash: ['1', '6m', '4', '5'], roman: ['I', 'vi', 'IV', 'V'], degrees: [0, 5, 3, 4] },
+    { nash: ['2m', '5', '1', '6m'], roman: ['ii', 'V', 'I', 'vi'], degrees: [1, 4, 0, 5] },
+    { nash: ['4', '1', '5', '6m'], roman: ['IV', 'I', 'V', 'vi'], degrees: [3, 0, 4, 5] }
+  ];
+
+  const MAJOR_SCALE_STEPS = [0, 2, 4, 5, 7, 9, 11];
+  const MAJOR_SCALE_QUALITIES = ['Maj', 'Min', 'Min', 'Maj', 'Maj', 'Min', 'Min'];
+  const MAJOR_ROMAN = ['I', 'ii', 'iii', 'IV', 'V', 'vi', 'vii°'];
+
+  const MINOR_SCALE_STEPS = [0, 2, 3, 5, 7, 8, 10];
+  const MINOR_SCALE_QUALITIES = ['Min', 'Min', 'Maj', 'Min', 'Min', 'Maj', 'Maj'];
+  const MINOR_ROMAN = ['i', 'ii°', 'III', 'iv', 'v', 'VI', 'VII'];
+
+  function rootToPitchClass(rootStr) {
+    const map = {
+      'C': 0, 'B#': 0,
+      'C#': 1, 'Db': 1,
+      'D': 2,
+      'D#': 3, 'Eb': 3,
+      'E': 4, 'Fb': 4,
+      'F': 5, 'E#': 5,
+      'F#': 6, 'Gb': 6,
+      'G': 7,
+      'G#': 8, 'Ab': 8,
+      'A': 9,
+      'A#': 10, 'Bb': 10,
+      'B': 11, 'Cb': 11
+    };
+    return map[rootStr];
+  }
+
+  function buildChordMidi(rootStr, qualityKey, inversionIndex, baseOctave = 4) {
+    const rootPc = rootToPitchClass(rootStr);
+    const intervals = [...CHORD_TYPES[qualityKey].intervals];
+    let notes = intervals.map(iv => (baseOctave + 1) * 12 + rootPc + iv);
+    for (let i = 0; i < inversionIndex; i++) {
+      notes[i] += 12;
+    }
+    notes.sort((a, b) => a - b);
+    while (notes[notes.length - 1] > 79) {
+      notes = notes.map(n => n - 12);
+    }
+    while (notes[0] < 48) {
+      notes = notes.map(n => n + 12);
+    }
+    return notes;
+  }
+
+  function getSlashName(rootStr, qualityKey, inversionIndex) {
+    const suffix = CHORD_TYPES[qualityKey].suffix;
+    const chordName = `${rootStr}${suffix}`;
+    if (inversionIndex === 0) return chordName;
+    const rootPc = rootToPitchClass(rootStr);
+    const bassInterval = CHORD_TYPES[qualityKey].intervals[inversionIndex];
+    const bassPc = (rootPc + bassInterval) % 12;
+    const useFlats = rootStr.includes('b') || rootStr === 'F';
+    const bassName = useFlats ? DISPLAY_ROOTS[bassPc] : NOTES_SHARP[bassPc];
+    return `${chordName}/${bassName}`;
+  }
+
+  let audioCtx = null;
+  let audioUnlocked = false;
+
+  function initAudio() {
+    if (!audioCtx) {
+      const AudioContext = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioContext();
+    }
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+    if (!audioUnlocked) {
+      try {
+        if ('audioSession' in navigator) {
+          navigator.audioSession.type = 'playback';
+        }
+        const dest = audioCtx.createMediaStreamDestination();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        gain.gain.value = 0.0001;
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start();
+        const audioEl = document.getElementById('ios-audio-unlock');
+        audioEl.srcObject = dest.stream;
+        audioEl.play().catch(() => {});
+        audioUnlocked = true;
+      } catch (e) {}
+    }
+  }
+
+  function playNote(midi, startTimeOffset = 0, duration = 0.85) {
+    initAudio();
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime + startTimeOffset;
+    const freq = 440 * Math.pow(2, (midi - 69) / 12);
+
+    const osc1 = audioCtx.createOscillator();
+    const osc2 = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    const filter = audioCtx.createBiquadFilter();
+
+    osc1.type = 'triangle';
+    osc2.type = 'sine';
+    osc1.frequency.setValueAtTime(freq, now);
+    osc2.frequency.setValueAtTime(freq * 2, now);
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1800, now);
+    filter.frequency.exponentialRampToValueAtTime(450, now + duration);
+
+    const osc2Gain = audioCtx.createGain();
+    osc2Gain.gain.setValueAtTime(0.18, now);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+
+    osc1.connect(filter);
+    osc2.connect(osc2Gain);
+    osc2Gain.connect(filter);
+    filter.connect(gain);
+    gain.connect(audioCtx.destination);
+
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + duration + 0.05);
+    osc2.stop(now + duration + 0.05);
+  }
+
+  function playChordRolledAndBlock(midiNotes) {
+    if (!midiNotes || !midiNotes.length) return;
+    midiNotes.forEach((m, idx) => {
+      playNote(m, idx * 0.14, 0.7);
+    });
+    const blockStart = midiNotes.length * 0.14 + 0.22;
+    midiNotes.forEach(m => {
+      playNote(m, blockStart, 1.1);
+    });
+  }
+
+  function triggerHaptic() {
+    if (navigator.vibrate) {
+      navigator.vibrate(10);
+    }
+  }
+
+  const STORAGE_KEY = 'chordcraft_v2_data';
+
+  function getTodayKey() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  const defaultData = {
+    tier: 'foundation',
+    mode: 'inversions',
+    subMode: 'identify',
+    nashPlayKeys: false,
+    nashRoman: false,
+    showLabels: true,
+    streak: 0,
+    totalCorrect: 0,
+    totalAnswered: 0,
+    tierStats: {
+      foundation: { correct: 0, total: 0 },
+      studio: { correct: 0, total: 0 },
+      pro: { correct: 0, total: 0 }
+    },
+    shapeStats: {},
+    calendar: {}
+  };
+
+  let state = Object.assign({}, defaultData, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
+  state.tierStats = Object.assign({}, defaultData.tierStats, state.tierStats || {});
+  state.shapeStats = state.shapeStats || {};
+  state.calendar = state.calendar || {};
+
+  function saveState() {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  }
+
+  function recordResult(shapeKey, isCorrect) {
+    const today = getTodayKey();
+    if (!state.calendar[today]) {
+      state.calendar[today] = { correct: 0, total: 0, bestStreak: 0 };
+    }
+    state.totalAnswered += 1;
+    state.tierStats[state.tier].total += 1;
+    state.calendar[today].total += 1;
+
+    if (!state.shapeStats[shapeKey]) {
+      state.shapeStats[shapeKey] = { correct: 0, total: 0 };
+    }
+    state.shapeStats[shapeKey].total += 1;
+
+    if (isCorrect) {
+      state.totalCorrect += 1;
+      state.streak += 1;
+      state.tierStats[state.tier].correct += 1;
+      state.calendar[today].correct += 1;
+      state.shapeStats[shapeKey].correct += 1;
+      if (state.streak > state.calendar[today].bestStreak) {
+        state.calendar[today].bestStreak = state.streak;
+      }
+    } else {
+      state.streak = 0;
+    }
+
+    saveState();
+    updateHeaderStats();
+  }
+
+  const MIDI_START = 48;
+  const MIDI_END = 79;
+  const WHITE_KEY_WIDTH = 38;
+  const keyElements = {};
+
+  function renderKeyboard() {
+    const container = document.getElementById('piano-container');
+    container.innerHTML = '';
+
+    let whiteCount = 0;
+    const whitePositions = {};
+
+    for (let m = MIDI_START; m <= MIDI_END; m++) {
+      const pc = m % 12;
+      const isBlack = [1, 3, 6, 8, 10].includes(pc);
+      if (!isBlack) {
+        const el = document.createElement('div');
+        el.className = 'white-key inline-flex flex-col justify-end items-center pb-2 cursor-pointer';
+        el.style.width = `${WHITE_KEY_WIDTH}px`;
+        el.dataset.midi = m;
+
+        const label = document.createElement('span');
+        label.className = 'key-label text-[10px] font-mono font-bold text-slate-500 pointer-events-none';
+        label.textContent = NOTES_SHARP[pc];
+        if (!state.showLabels) label.classList.add('hidden');
+        el.appendChild(label);
+
+        attachTouchSafeListener(el, m);
+        container.appendChild(el);
+        keyElements[m] = el;
+        whitePositions[m] = whiteCount;
+        whiteCount++;
+      }
+    }
+
+    container.style.width = `${whiteCount * WHITE_KEY_WIDTH}px`;
+
+    for (let m = MIDI_START; m <= MIDI_END; m++) {
+      const pc = m % 12;
+      const isBlack = [1, 3, 6, 8, 10].includes(pc);
+      if (isBlack) {
+        const prevWhiteIdx = whitePositions[m - 1];
+        const el = document.createElement('div');
+        el.className = 'black-key flex flex-col justify-end items-center pb-1.5 cursor-pointer';
+        const bw = Math.round(WHITE_KEY_WIDTH * 0.62);
+        el.style.width = `${bw}px`;
+        el.style.left = `${(prevWhiteIdx + 1) * WHITE_KEY_WIDTH - Math.round(bw / 2)}px`;
+        el.dataset.midi = m;
+
+        const label = document.createElement('span');
+        label.className = 'key-label text-[8px] font-mono font-bold text-slate-400 pointer-events-none';
+        label.textContent = NOTES_SHARP[pc];
+        if (!state.showLabels) label.classList.add('hidden');
+        el.appendChild(label);
+
+        attachTouchSafeListener(el, m);
+        container.appendChild(el);
+        keyElements[m] = el;
+      }
+    }
+  }
+
+  function attachTouchSafeListener(el, midi) {
+    let startX = 0;
+    let startY = 0;
+    let moved = false;
+
+    el.addEventListener('touchstart', (e) => {
+      const t = e.touches[0];
+      startX = t.clientX;
+      startY = t.clientY;
+      moved = false;
+    }, { passive: true });
+
+    el.addEventListener('touchmove', (e) => {
+      const t = e.touches[0];
+      if (Math.abs(t.clientX - startX) > 8 || Math.abs(t.clientY - startY) > 8) {
+        moved = true;
+      }
+    }, { passive: true });
+
+    el.addEventListener('touchend', (e) => {
+      if (!moved) {
+        e.preventDefault();
+        handleKeyTap(midi, el);
+      }
+    });
+
+    el.addEventListener('mousedown', () => {
+      if ('ontouchstart' in window) return;
+      handleKeyTap(midi, el);
+    });
+  }
+
+  function centerKeyboardOnMidi(midiList) {
+    const scroller = document.getElementById('piano-scroll');
+    if (!midiList || !midiList.length) {
+      const midEl = keyElements[64];
+      if (midEl) {
+        scroller.scrollTo({ left: Math.max(0, midEl.offsetLeft - scroller.clientWidth / 2), behavior: 'smooth' });
+      }
+      return;
+    }
+    const avgMidi = Math.round(midiList.reduce((a, b) => a + b, 0) / midiList.length);
+    const targetEl = keyElements[avgMidi] || keyElements[avgMidi - 1];
+    if (targetEl) {
+      const targetScroll = Math.max(0, targetEl.offsetLeft - scroller.clientWidth / 2 + WHITE_KEY_WIDTH / 2);
+      scroller.scrollTo({ left: targetScroll, behavior: 'smooth' });
+    }
+  }
+
+  function clearKeyHighlights() {
+    Object.values(keyElements).forEach(el => {
+      el.classList.remove('active-target', 'selected-user', 'wrong-user', 'pressed');
+    });
+  }
+
+  function highlightKeys(midiList, className = 'active-target') {
+    midiList.forEach(m => {
+      if (keyElements[m]) keyElements[m].classList.add(className);
+    });
+  }
+
+  let currentQuestion = null;
+  let retryQueue = [];
+  let questionsSinceRetry = 0;
+  let answeredCurrent = false;
+
+  let tapRoot = null;
+  let tapQuality = null;
+  let tapInversion = null;
+  let selectedMidiSet = new Set();
+  let nashSlots = [];
+  let nashStep = 1;
+  let nashPlayIndex = 0;
+
+  function getTierPool() {
+    if (state.tier === 'foundation') {
+      return {
+        keys: POP_KEYS,
+        qualities: ['Maj', 'Min'],
+        allowMinorScale: false,
+        showSlash: false,
+        scopeLabel: 'Pop Keys (7) • Triads'
+      };
+    }
+    if (state.tier === 'studio') {
+      return {
+        keys: ALL_KEYS,
+        qualities: ['Maj', 'Min'],
+        allowMinorScale: true,
+        showSlash: true,
+        scopeLabel: 'All 12 Keys • Minor & Slash'
+      };
+    }
+    return {
+      keys: ALL_KEYS,
+      qualities: ['Maj', 'Min', 'sus2', 'sus4', 'maj7', 'm7', '7'],
+      allowMinorScale: true,
+      showSlash: true,
+      scopeLabel: 'All Keys • 7ths, Sus & 3rd Inv'
+    };
+  }
+
+  function generateQuestion() {
+    answeredCurrent = false;
+    tapRoot = null;
+    tapQuality = null;
+    tapInversion = null;
+    selectedMidiSet.clear();
+    nashSlots = [];
+    nashStep = 1;
+    nashPlayIndex = 0;
+    clearKeyHighlights();
+
+    const pool = getTierPool();
+    document.getElementById('tier-scope-label').textContent = pool.scopeLabel;
+
+    if (retryQueue.length > 0 && questionsSinceRetry >= 3) {
+      questionsSinceRetry = 0;
+      currentQuestion = retryQueue.shift();
+      renderCurrentQuestion();
+      return;
+    }
+    questionsSinceRetry++;
+
+    if (state.mode === 'inversions') {
+      const root = pool.keys[Math.floor(Math.random() * pool.keys.length)];
+      const quality = pool.qualities[Math.floor(Math.random() * pool.qualities.length)];
+      const maxInv = CHORD_TYPES[quality].intervals.length;
+      const inversion = Math.floor(Math.random() * maxInv);
+      const midi = buildChordMidi(root, quality, inversion);
+      const slash = getSlashName(root, quality, inversion);
+      const shapeKey = `${root}${CHORD_TYPES[quality].suffix} (${INVERSION_NAMES[inversion]})`;
+
+      currentQuestion = {
+        type: 'inversions',
+        root,
+        quality,
+        inversion,
+        midi,
+        slash,
+        shapeKey,
+        requiredNotes: maxInv
+      };
+    } else if (state.mode === 'scales') {
+      const keyRoot = pool.keys[Math.floor(Math.random() * pool.keys.length)];
+      const isMinor = pool.allowMinorScale && Math.random() < 0.45;
+      const steps = isMinor ? MINOR_SCALE_STEPS : MAJOR_SCALE_STEPS;
+      const quals = isMinor ? MINOR_SCALE_QUALITIES : MAJOR_SCALE_QUALITIES;
+      const romans = isMinor ? MINOR_ROMAN : MAJOR_ROMAN;
+
+      const degIdx = Math.floor(Math.random() * 6);
+      const keyPc = rootToPitchClass(keyRoot);
+      const targetPc = (keyPc + steps[degIdx]) % 12;
+      const useFlats = keyRoot.includes('b') || keyRoot === 'F' || isMinor;
+      const targetRoot = useFlats ? DISPLAY_ROOTS[targetPc] : NOTES_SHARP[targetPc];
+      const targetQual = quals[degIdx];
+      const midi = buildChordMidi(targetRoot, targetQual, 0);
+      const shapeKey = `${romans[degIdx]} in ${keyRoot} ${isMinor ? 'Minor' : 'Major'}`;
+
+      currentQuestion = {
+        type: 'scales',
+        keyRoot,
+        scaleType: isMinor ? 'Minor' : 'Major',
+        roman: romans[degIdx],
+        root: targetRoot,
+        quality: targetQual,
+        inversion: 0,
+        midi,
+        shapeKey,
+        requiredNotes: 3
+      };
+    } else {
+      const keyRoot = pool.keys[Math.floor(Math.random() * pool.keys.length)];
+      const prog = PROGRESSIONS[Math.floor(Math.random() * PROGRESSIONS.length)];
+      const keyPc = rootToPitchClass(keyRoot);
+      const useFlats = keyRoot.includes('b') || keyRoot === 'F';
+
+      const chords = prog.degrees.map(degIdx => {
+        const pc = (keyPc + MAJOR_SCALE_STEPS[degIdx]) % 12;
+        const rName = useFlats ? DISPLAY_ROOTS[pc] : NOTES_SHARP[pc];
+        const qual = MAJOR_SCALE_QUALITIES[degIdx];
+        return {
+          root: rName,
+          quality: qual,
+          label: `${rName}${CHORD_TYPES[qual].suffix}`,
+          midi: buildChordMidi(rName, qual, 0)
+        };
+      });
+
+      currentQuestion = {
+        type: 'nashville',
+        keyRoot,
+        prog,
+        chords,
+        shapeKey: `Nashville ${prog.nash.join('-')} in ${keyRoot}`
+      };
+    }
+
+    renderCurrentQuestion();
+  }
+
+  function renderCurrentQuestion() {
+    const q = currentQuestion;
+    const pool = getTierPool();
+    const eyebrow = document.getElementById('prompt-eyebrow');
+    const main = document.getElementById('prompt-main');
+    const sub = document.getElementById('prompt-sub');
+    const nashSlotsEl = document.getElementById('nashville-slots');
+
+    nashSlotsEl.classList.add('hidden');
+    clearKeyHighlights();
+
+    if (q.type === 'inversions') {
+      if (state.subMode === 'identify') {
+        eyebrow.textContent = 'Identify Chord & Inversion';
+        main.textContent = 'What chord is highlighted?';
+        sub.textContent = pool.showSlash ? 'Includes Slash Chord notation' : 'Tap Root, Quality & Position below';
+        highlightKeys(q.midi, 'active-target');
+        centerKeyboardOnMidi(q.midi);
+        playChordRolledAndBlock(q.midi);
+        renderIdentifyPad(true);
+      } else {
+        eyebrow.textContent = `Build Chord (${q.requiredNotes} Notes)`;
+        const slashHint = pool.showSlash && q.inversion > 0 ? `  [${q.slash}]` : '';
+        main.textContent = `${q.root}${CHORD_TYPES[q.quality].suffix} — ${INVERSION_NAMES[q.inversion]}${slashHint}`;
+        sub.textContent = `Tap ${q.requiredNotes} keys on the piano (auto-checks on note ${q.requiredNotes})`;
+        centerKeyboardOnMidi(null);
+        renderBuildHelper();
+      }
+    } else if (q.type === 'scales') {
+      if (state.subMode === 'identify') {
+        eyebrow.textContent = `${q.keyRoot} ${q.scaleType} Scale Harmony`;
+        main.textContent = `What is the ${q.roman} chord in ${q.keyRoot} ${q.scaleType}?`;
+        sub.textContent = 'Tap Root + Quality below';
+        centerKeyboardOnMidi(null);
+        renderIdentifyPad(false);
+      } else {
+        eyebrow.textContent = `Build Scale Chord (3 Notes)`;
+        main.textContent = `Build: ${q.roman} in ${q.keyRoot} ${q.scaleType}`;
+        sub.textContent = 'Tap the 3 keys on the piano (auto-checks on 3rd note)';
+        centerKeyboardOnMidi(null);
+        renderBuildHelper();
+      }
+    } else if (q.type === 'nashville') {
+      eyebrow.textContent = `Key of ${q.keyRoot} Major`;
+      const tokens = state.nashRoman ? q.prog.roman : q.prog.nash;
+      main.textContent = tokens.join('   —   ');
+      sub.textContent = state.nashPlayKeys
+        ? 'Step 1: Tap the 4 chord names, then play them on keys'
+        : 'Tap the 4 chord names in order';
+
+      nashSlotsEl.classList.remove('hidden');
+      renderNashvilleSlots();
+      centerKeyboardOnMidi(null);
+      renderNashvillePad();
+    }
+  }
+
+  function renderIdentifyPad(includeInversions) {
+    const zone = document.getElementById('interaction-zone');
+    const pool = getTierPool();
+
+    const rootsHtml = DISPLAY_ROOTS.map(r => `
+      <button data-root="${r}" class="pad-root py-1.5 rounded-lg bg-studio-850 border border-studio-700 text-xs font-bold text-slate-200 active:scale-95 transition-all">
+        ${r}
+      </button>
+    `).join('');
+
+    const qualsHtml = pool.qualities.map(q => `
+      <button data-qual="${q}" class="pad-qual py-1.5 px-2 rounded-lg bg-studio-850 border border-studio-700 text-xs font-bold text-slate-200 active:scale-95 transition-all">
+        ${CHORD_TYPES[q].label}
+      </button>
+    `).join('');
+
+    const invCount = state.tier === 'pro' ? 4 : 3;
+    const invHtml = includeInversions ? `
+      <div class="grid grid-cols-${invCount} gap-1.5">
+        ${['Root', '1st Inv', '2nd Inv', '3rd Inv'].slice(0, invCount).map((lbl, idx) => `
+          <button data-inv="${idx}" class="pad-inv py-1.5 rounded-lg bg-studio-850 border border-studio-700 text-xs font-bold text-slate-200 active:scale-95 transition-all">
+            ${lbl}
+          </button>
+        `).join('')}
+      </div>
+    ` : '';
+
+    zone.innerHTML = `
+      <div class="space-y-2">
+        <div class="grid grid-cols-6 gap-1">${rootsHtml}</div>
+        <div class="grid grid-cols-${Math.min(pool.qualities.length, 4)} gap-1.5">${qualsHtml}</div>
+        ${invHtml}
+      </div>
+    `;
+
+    zone.querySelectorAll('.pad-root').forEach(btn => {
+      btn.onclick = () => {
+        triggerHaptic();
+        zone.querySelectorAll('.pad-root').forEach(b => b.classList.remove('!bg-emerald-500', '!text-slate-950', '!border-emerald-400'));
+        btn.classList.add('!bg-emerald-500', '!text-slate-950', '!border-emerald-400');
+        tapRoot = btn.dataset.root;
+        checkIdentifyAutoSubmit(includeInversions);
+      };
+    });
+
+    zone.querySelectorAll('.pad-qual').forEach(btn => {
+      btn.onclick = () => {
+        triggerHaptic();
+        zone.querySelectorAll('.pad-qual').forEach(b => b.classList.remove('!bg-emerald-500', '!text-slate-950', '!border-emerald-400'));
+        btn.classList.add('!bg-emerald-500', '!text-slate-950', '!border-emerald-400');
+        tapQuality = btn.dataset.qual;
+        checkIdentifyAutoSubmit(includeInversions);
+      };
+    });
+
+    if (includeInversions) {
+      zone.querySelectorAll('.pad-inv').forEach(btn => {
+        btn.onclick = () => {
+          triggerHaptic();
+          zone.querySelectorAll('.pad-inv').forEach(b => b.classList.remove('!bg-emerald-500', '!text-slate-950', '!border-emerald-400'));
+          btn.classList.add('!bg-emerald-500', '!text-slate-950', '!border-emerald-400');
+          tapInversion = parseInt(btn.dataset.inv, 10);
+          checkIdentifyAutoSubmit(true);
+        };
+      });
+    }
+  }
+
+  function checkIdentifyAutoSubmit(includeInversions) {
+    if (answeredCurrent) return;
+    if (!tapRoot || !tapQuality) return;
+    if (includeInversions && tapInversion === null) return;
+
+    const q = currentQuestion;
+    const rootMatch = rootToPitchClass(tapRoot) === rootToPitchClass(q.root);
+    const qualMatch = tapQuality === q.quality;
+    const invMatch = includeInversions ? (tapInversion === q.inversion) : true;
+    const isCorrect = rootMatch && qualMatch && invMatch;
+
+    if (!includeInversions) {
+      highlightKeys(q.midi, 'active-target');
+      centerKeyboardOnMidi(q.midi);
+      playChordRolledAndBlock(q.midi);
+    }
+
+    const correctLabel = includeInversions
+      ? `${q.root}${CHORD_TYPES[q.quality].suffix} — ${INVERSION_NAMES[q.inversion]}${getTierPool().showSlash && q.inversion > 0 ? ` (${q.slash})` : ''}`
+      : `${q.root}${CHORD_TYPES[q.quality].suffix}`;
+
+    const userLabel = includeInversions
+      ? `${tapRoot}${CHORD_TYPES[tapQuality].suffix} — ${INVERSION_NAMES[tapInversion]}`
+      : `${tapRoot}${CHORD_TYPES[tapQuality].suffix}`;
+
+    finishQuestion(isCorrect, correctLabel, userLabel);
+  }
+
+  function renderBuildHelper() {
+    const zone = document.getElementById('interaction-zone');
+    const req = currentQuestion.requiredNotes;
+    const count = selectedMidiSet.size;
+    const selectedNames = Array.from(selectedMidiSet)
+      .sort((a, b) => a - b)
+      .map(m => NOTES_SHARP[m % 12]);
+
+    zone.innerHTML = `
+      <div class="flex flex-col items-center justify-center space-y-3 text-center">
+        <div class="flex items-center gap-2">
+          ${Array.from({ length: req }).map((_, idx) => `
+            <div class="w-12 h-11 rounded-xl border ${selectedNames[idx] ? 'bg-blue-500/20 border-blue-400 text-blue-300' : 'bg-studio-950 border-studio-800 text-slate-600'} flex items-center justify-center font-mono font-bold text-sm">
+              ${selectedNames[idx] || '—'}
+            </div>
+          `).join('')}
+        </div>
+        <div class="text-xs text-slate-400">
+          Tap any ${req} keys on the keyboard (${count}/${req} selected). Tap an active key again to deselect.
+        </div>
+        ${count > 0 ? `<button id="btn-clear-keys" class="px-3 py-1 rounded-lg bg-studio-800 text-xs text-slate-300">Clear Selection</button>` : ''}
+      </div>
+    `;
+
+    const clearBtn = document.getElementById('btn-clear-keys');
+    if (clearBtn) {
+      clearBtn.onclick = () => {
+        selectedMidiSet.clear();
+        clearKeyHighlights();
+        renderBuildHelper();
+      };
+    }
+  }
+
+  function handleKeyTap(midi, el) {
+    triggerHaptic();
+    playNote(midi, 0, 0.75);
+    el.classList.add('pressed');
+    setTimeout(() => el.classList.remove('pressed'), 130);
+
+    if (answeredCurrent) return;
+
+    if ((currentQuestion.type === 'inversions' || currentQuestion.type === 'scales') && state.subMode === 'build') {
+      if (selectedMidiSet.has(midi)) {
+        selectedMidiSet.delete(midi);
+        el.classList.remove('selected-user');
+      } else {
+        selectedMidiSet.add(midi);
+        el.classList.add('selected-user');
+      }
+      renderBuildHelper();
+
+      if (selectedMidiSet.size === currentQuestion.requiredNotes) {
+        setTimeout(() => evaluateBuiltChord(), 260);
+      }
+      return;
+    }
+
+    if (currentQuestion.type === 'nashville' && nashStep === 2) {
+      if (selectedMidiSet.has(midi)) {
+        selectedMidiSet.delete(midi);
+        el.classList.remove('selected-user');
+      } else {
+        selectedMidiSet.add(midi);
+        el.classList.add('selected-user');
+      }
+
+      if (selectedMidiSet.size === 3) {
+        setTimeout(() => evaluateNashvilleKeyStep(), 260);
+      }
+    }
+  }
+
+  function evaluateBuiltChord() {
+    if (answeredCurrent) return;
+    const q = currentQuestion;
+    const userMidi = Array.from(selectedMidiSet).sort((a, b) => a - b);
+    const userPcs = userMidi.map(m => m % 12);
+    const targetPcs = q.midi.map(m => m % 12);
+
+    const bassMatch = userPcs[0] === targetPcs[0];
+    const setMatch = targetPcs.every(pc => userPcs.includes(pc)) && userPcs.length === targetPcs.length;
+    const isCorrect = bassMatch && setMatch;
+
+    clearKeyHighlights();
+    if (isCorrect) {
+      highlightKeys(userMidi, 'active-target');
+      playChordRolledAndBlock(userMidi);
+    } else {
+      highlightKeys(userMidi, 'wrong-user');
+      highlightKeys(q.midi, 'active-target');
+      centerKeyboardOnMidi(q.midi);
+      playChordRolledAndBlock(q.midi);
+    }
+
+    const targetNotesLabel = q.midi.map(m => NOTES_SHARP[m % 12]).join(' – ');
+    const userNotesLabel = userMidi.map(m => NOTES_SHARP[m % 12]).join(' – ');
+    finishQuestion(isCorrect, targetNotesLabel, userNotesLabel);
+  }
+
+  function renderNashvilleSlots() {
+    const container = document.getElementById('nashville-slots');
+    const tokens = state.nashRoman ? currentQuestion.prog.roman : currentQuestion.prog.nash;
+
+    container.innerHTML = tokens.map((tok, idx) => {
+      const filled = nashSlots[idx];
+      const isCurrentStep2 = nashStep === 2 && nashPlayIndex === idx;
+      const isDoneStep2 = nashStep === 2 && idx < nashPlayIndex;
+
+      let borderClass = 'border-studio-700 bg-studio-950';
+      if (isCurrentStep2) borderClass = 'border-blue-400 bg-blue-500/20 ring-1 ring-blue-400';
+      else if (isDoneStep2) borderClass = 'border-emerald-500 bg-emerald-500/20';
+      else if (filled) borderClass = 'border-emerald-500/60 bg-studio-850';
+
+      return `
+        <div class="rounded-xl border ${borderClass} p-1.5 text-center transition-all">
+          <div class="text-[10px] font-mono text-slate-400">${tok}</div>
+          <div class="text-sm font-extrabold ${filled ? 'text-white' : 'text-slate-600'}">
+            ${filled ? filled.label : '?'}
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderNashvillePad() {
+    const zone = document.getElementById('interaction-zone');
+    let selectedNashRoot = null;
+
+    const rootsHtml = DISPLAY_ROOTS.map(r => `
+      <button data-root="${r}" class="nash-root py-1.5 rounded-lg bg-studio-850 border border-studio-700 text-xs font-bold text-slate-200 active:scale-95">
+        ${r}
+      </button>
+    `).join('');
+
+    zone.innerHTML = `
+      <div class="space-y-2">
+        <div class="grid grid-cols-6 gap-1">${rootsHtml}</div>
+        <div class="grid grid-cols-3 gap-1.5">
+          <button data-qual="Maj" class="nash-qual py-2 rounded-lg bg-studio-850 border border-studio-700 text-xs font-bold text-emerald-300 active:scale-95">
+            Major
+          </button>
+          <button data-qual="Min" class="nash-qual py-2 rounded-lg bg-studio-850 border border-studio-700 text-xs font-bold text-blue-300 active:scale-95">
+            Minor (m)
+          </button>
+          <button id="nash-back" class="py-2 rounded-lg bg-studio-800 border border-studio-700 text-xs font-semibold text-slate-300 active:scale-95">
+            ⌫ Undo
+          </button>
+        </div>
+      </div>
+    `;
+
+    zone.querySelectorAll('.nash-root').forEach(btn => {
+      btn.onclick = () => {
+        triggerHaptic();
+        zone.querySelectorAll('.nash-root').forEach(b => b.classList.remove('!bg-emerald-500', '!text-slate-950'));
+        btn.classList.add('!bg-emerald-500', '!text-slate-950');
+        selectedNashRoot = btn.dataset.root;
+      };
+    });
+
+    zone.querySelectorAll('.nash-qual').forEach(btn => {
+      btn.onclick = () => {
+        if (!selectedNashRoot || nashSlots.length >= 4) return;
+        triggerHaptic();
+        const qKey = btn.dataset.qual;
+        nashSlots.push({
+          root: selectedNashRoot,
+          quality: qKey,
+          label: `${selectedNashRoot}${CHORD_TYPES[qKey].suffix}`
+        });
+        selectedNashRoot = null;
+        zone.querySelectorAll('.nash-root').forEach(b => b.classList.remove('!bg-emerald-500', '!text-slate-950'));
+        renderNashvilleSlots();
+
+        if (nashSlots.length === 4) {
+          evaluateNashvilleStep1();
+        }
+      };
+    });
+
+    document.getElementById('nash-back').onclick = () => {
+      if (nashSlots.length > 0 && nashStep === 1) {
+        nashSlots.pop();
+        renderNashvilleSlots();
+      }
+    };
+  }
+
+  function evaluateNashvilleStep1() {
+    const q = currentQuestion;
+    const allMatch = q.chords.every((target, idx) => {
+      const user = nashSlots[idx];
+      return rootToPitchClass(user.root) === rootToPitchClass(target.root) && user.quality === target.quality;
+    });
+
+    if (!allMatch) {
+      const expected = q.chords.map(c => c.label).join(' – ');
+      const yours = nashSlots.map(c => c.label).join(' – ');
+      playNashvilleProgression(q.chords);
+      finishQuestion(false, expected, yours);
+      return;
+    }
+
+    if (state.nashPlayKeys) {
+      nashStep = 2;
+      nashPlayIndex = 0;
+      selectedMidiSet.clear();
+      renderNashvilleSlots();
+      renderNashvilleStep2Prompt();
+    } else {
+      const expected = q.chords.map(c => c.label).join(' – ');
+      playNashvilleProgression(q.chords);
+      finishQuestion(true, expected, expected);
+    }
+  }
+
+  function renderNashvilleStep2Prompt() {
+    const targetChord = currentQuestion.chords[nashPlayIndex];
+    document.getElementById('prompt-sub').textContent = `Step 2 (${nashPlayIndex + 1}/4): Tap the 3 keys for ${targetChord.label}`;
+    const zone = document.getElementById('interaction-zone');
+    zone.innerHTML = `
+      <div class="text-center space-y-2">
+        <div class="text-xs font-mono uppercase tracking-wider text-blue-400">Chord ${nashPlayIndex + 1} of 4</div>
+        <div class="text-xl font-extrabold text-white">Play <span class="text-emerald-400">${targetChord.label}</span> on the keyboard</div>
+        <div class="text-xs text-slate-400">Tap the 3 notes in any octave</div>
+      </div>
+    `;
+  }
+
+  function evaluateNashvilleKeyStep() {
+    const targetChord = currentQuestion.chords[nashPlayIndex];
+    const userMidi = Array.from(selectedMidiSet).sort((a, b) => a - b);
+    const userPcs = userMidi.map(m => m % 12);
+    const targetPcs = targetChord.midi.map(m => m % 12);
+    const isChordRight = targetPcs.every(pc => userPcs.includes(pc));
+
+    clearKeyHighlights();
+    selectedMidiSet.clear();
+
+    if (!isChordRight) {
+      highlightKeys(targetChord.midi, 'active-target');
+      playChordRolledAndBlock(targetChord.midi);
+      const expected = currentQuestion.chords.map(c => c.label).join(' – ');
+      finishQuestion(false, `${targetChord.label} is ${targetPcs.map(p => NOTES_SHARP[p]).join('-')}`, expected);
+      return;
+    }
+
+    highlightKeys(userMidi, 'active-target');
+    nashPlayIndex++;
+    renderNashvilleSlots();
+
+    if (nashPlayIndex < 4) {
+      setTimeout(() => {
+        clearKeyHighlights();
+        renderNashvilleStep2Prompt();
+      }, 450);
+    } else {
+      const expected = currentQuestion.chords.map(c => c.label).join(' – ');
+      playNashvilleProgression(currentQuestion.chords);
+      finishQuestion(true, expected, expected);
+    }
+  }
+
+  function playNashvilleProgression(chords) {
+    chords.forEach((ch, i) => {
+      setTimeout(() => {
+        clearKeyHighlights();
+        highlightKeys(ch.midi, 'active-target');
+        centerKeyboardOnMidi(ch.midi);
+        ch.midi.forEach(m => playNote(m, 0, 0.75));
+      }, i * 750);
+    });
+  }
+
+  function finishQuestion(isCorrect, correctText, userText) {
+    answeredCurrent = true;
+    recordResult(currentQuestion.shapeKey, isCorrect);
+
+    if (!isCorrect) {
+      retryQueue.push(currentQuestion);
+    }
+
+    const zone = document.getElementById('interaction-zone');
+    zone.innerHTML = `
+      <div class="flex flex-col justify-between h-full space-y-3">
+        <div class="rounded-xl p-3 border ${isCorrect ? 'bg-emerald-500/15 border-emerald-500/40' : 'bg-rose-500/15 border-rose-500/40'}">
+          <div class="flex items-center justify-between">
+            <span class="text-sm font-extrabold ${isCorrect ? 'text-emerald-400' : 'text-rose-400'}">
+              ${isCorrect ? '✓ Spot On!' : '✕ Not Quite'}
+            </span>
+            <span class="text-[11px] font-mono text-slate-400">Streak: ${state.streak}</span>
+          </div>
+          <div class="text-xs text-white font-semibold mt-1">${correctText}</div>
+          ${!isCorrect ? `<div class="text-[11px] text-rose-300 mt-0.5">You entered: ${userText}</div>` : ''}
+        </div>
+
+        <button id="btn-next-q" class="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm tracking-wide shadow-lg active:scale-[0.98] transition-all">
+          Next Question →
+        </button>
+      </div>
+    `;
+
+    document.getElementById('btn-next-q').onclick = () => {
+      triggerHaptic();
+      generateQuestion();
+    };
+  }
+
+  function updateHeaderStats() {
+    document.getElementById('streak-count').textContent = state.streak;
+    const pct = state.totalAnswered > 0 ? Math.round((state.totalCorrect / state.totalAnswered) * 100) : 0;
+    document.getElementById('accuracy-badge').textContent = `${pct}%`;
+  }
+
+  function syncNavUI() {
+    document.querySelectorAll('.tier-btn').forEach(btn => {
+      const active = btn.dataset.tier === state.tier;
+      btn.className = `tier-btn py-1.5 px-2 rounded-lg text-xs font-semibold transition-all text-center ${
+        active ? 'bg-emerald-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'
+      }`;
+    });
+
+    document.querySelectorAll('.mode-btn').forEach(btn => {
+      const active = btn.dataset.mode === state.mode;
+      btn.className = `mode-btn py-1.5 px-2 rounded-lg text-xs font-semibold transition-all text-center ${
+        active ? 'bg-studio-800 text-white border border-studio-700 shadow' : 'text-slate-400 hover:text-white'
+      }`;
+    });
+
+    const subContainer = document.getElementById('submode-container');
+    if (state.mode === 'nashville') {
+      subContainer.innerHTML = `
+        <button id="toggle-nash-step" class="px-2 py-1 rounded-md text-[11px] font-semibold transition-all ${
+          state.nashPlayKeys ? 'bg-blue-500 text-white' : 'text-slate-400'
+        }">
+          ${state.nashPlayKeys ? '2-Step: Name + Keys' : '1-Step: Name Only'}
+        </button>
+        <button id="toggle-nash-roman" class="px-2 py-1 rounded-md text-[11px] font-mono text-slate-300 border-l border-studio-800">
+          ${state.nashRoman ? 'I V vi IV' : '1 5 6m 4'}
+        </button>
+      `;
+      document.getElementById('toggle-nash-step').onclick = () => {
+        state.nashPlayKeys = !state.nashPlayKeys;
+        saveState();
+        syncNavUI();
+        generateQuestion();
+      };
+      document.getElementById('toggle-nash-roman').onclick = () => {
+        state.nashRoman = !state.nashRoman;
+        saveState();
+        syncNavUI();
+        renderCurrentQuestion();
+      };
+    } else {
+      subContainer.innerHTML = `
+        <button data-sub="identify" class="sub-btn px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+          state.subMode === 'identify' ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'
+        }">Identify</button>
+        <button data-sub="build" class="sub-btn px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+          state.subMode === 'build' ? 'bg-blue-500 text-white' : 'text-slate-400'
+        }">Build</button>
+      `;
+      subContainer.querySelectorAll('.sub-btn').forEach(b => {
+        b.onclick = () => {
+          state.subMode = b.dataset.sub;
+          saveState();
+          syncNavUI();
+          generateQuestion();
+        };
+      });
+    }
+
+    document.getElementById('btn-labels').textContent = `Labels: ${state.showLabels ? 'ON' : 'OFF'}`;
+  }
+
+  let calViewDate = new Date();
+
+  function renderCalendarModal() {
+    const tierList = document.getElementById('tier-mastery-list');
+    const tiers = [
+      { id: 'foundation', name: 'Tier 1: Foundation', desc: 'Pop Keys & Triads' },
+      { id: 'studio', name: 'Tier 2: Studio', desc: 'All 12 Keys, Minor & Slash' },
+      { id: 'pro', name: 'Tier 3: Session Pro', desc: '7ths, Sus & 3rd Inversions' }
+    ];
+
+    tierList.innerHTML = tiers.map(t => {
+      const st = state.tierStats[t.id] || { correct: 0, total: 0 };
+      const pct = st.total > 0 ? Math.round((st.correct / st.total) * 100) : 0;
+      const mastered = st.total >= 50 && pct >= 85;
+      return `
+        <div class="bg-studio-950 border border-studio-800 rounded-xl p-2.5">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-bold text-white">${t.name} ${mastered ? '🏆' : ''}</span>
+            <span class="font-mono text-emerald-400">${pct}% (${st.correct}/${st.total})</span>
+          </div>
+          <div class="w-full h-1.5 bg-studio-800 rounded-full overflow-hidden mt-1.5">
+            <div class="h-full bg-emerald-500" style="width: ${pct}%"></div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const weakList = document.getElementById('weakest-list');
+    const entries = Object.entries(state.shapeStats)
+      .filter(([, v]) => v.total >= 2)
+      .map(([k, v]) => ({ shape: k, acc: v.correct / v.total, total: v.total }))
+      .sort((a, b) => a.acc - b.acc)
+      .slice(0, 3);
+
+    if (entries.length === 0) {
+      weakList.innerHTML = `<div class="text-slate-500 italic">Answer more questions to surface weak shapes.</div>`;
+    } else {
+      weakList.innerHTML = entries.map(e => `
+        <div class="flex justify-between">
+          <span>${e.shape}</span>
+          <span class="font-mono text-amber-300">${Math.round(e.acc * 100)}%</span>
+        </div>
+      `).join('');
+    }
+
+    const year = calViewDate.getFullYear();
+    const month = calViewDate.getMonth();
+    document.getElementById('cal-month-label').textContent = calViewDate.toLocaleString('default', { month: 'long', year: 'numeric' });
+
+    const firstDay = new Date(year, month, 1).getDay();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const grid = document.getElementById('cal-grid');
+    grid.innerHTML = '';
+
+    for (let i = 0; i < firstDay; i++) {
+      grid.appendChild(document.createElement('div'));
+    }
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      const key = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const log = state.calendar[key];
+      const cell = document.createElement('button');
+      cell.textContent = d;
+      cell.className = `py-1.5 rounded-lg text-xs font-mono ${
+        log
+          ? 'bg-emerald-500/25 border border-emerald-500/50 text-emerald-300 font-bold'
+          : 'bg-studio-950 text-slate-500'
+      }`;
+      if (log) {
+        cell.onclick = () => {
+          const acc = Math.round((log.correct / log.total) * 100);
+          document.getElementById('cal-day-detail').textContent = `${key}: ${log.correct}/${log.total} (${acc}%) • Best Streak: ${log.bestStreak}`;
+        };
+      }
+      grid.appendChild(cell);
+    }
+  }
+
+  document.querySelectorAll('.tier-btn').forEach(btn => {
+    btn.onclick = () => {
+      state.tier = btn.dataset.tier;
+      saveState();
+      syncNavUI();
+      generateQuestion();
+    };
+  });
+
+  document.querySelectorAll('.mode-btn').forEach(btn => {
+    btn.onclick = () => {
+      state.mode = btn.dataset.mode;
+      saveState();
+      syncNavUI();
+      generateQuestion();
+    };
+  });
+
+  document.getElementById('btn-labels').onclick = () => {
+    state.showLabels = !state.showLabels;
+    saveState();
+    document.querySelectorAll('.key-label').forEach(el => {
+      el.classList.toggle('hidden', !state.showLabels);
+    });
+    syncNavUI();
+  };
+
+  document.getElementById('btn-replay').onclick = () => {
+    if (!currentQuestion) return;
+    if (currentQuestion.type === 'nashville') {
+      playNashvilleProgression(currentQuestion.chords);
+    } else {
+      playChordRolledAndBlock(currentQuestion.midi);
+    }
+  };
+
+  document.getElementById('btn-calendar').onclick = () => {
+    renderCalendarModal();
+    document.getElementById('modal-calendar').classList.remove('hidden');
+  };
+  document.getElementById('close-calendar').onclick = () => {
+    document.getElementById('modal-calendar').classList.add('hidden');
+  };
+
+  document.getElementById('cal-prev').onclick = () => {
+    calViewDate.setMonth(calViewDate.getMonth() - 1);
+    renderCalendarModal();
+  };
+  document.getElementById('cal-next').onclick = () => {
+    calViewDate.setMonth(calViewDate.getMonth() + 1);
+    renderCalendarModal();
+  };
+
+  document.getElementById('btn-drill-weakest').onclick = () => {
+    document.getElementById('modal-calendar').classList.add('hidden');
+    generateQuestion();
+  };
+
+  document.getElementById('btn-ref').onclick = () => {
+    document.getElementById('modal-ref').classList.remove('hidden');
+  };
+  document.getElementById('close-ref').onclick = () => {
+    document.getElementById('modal-ref').classList.add('hidden');
+  };
+
+  renderKeyboard();
+  updateHeaderStats();
+  syncNavUI();
+  generateQuestion();
+})();
+</script>
+</body>
+</html>
+
